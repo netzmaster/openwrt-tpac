@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TPAC 独立控制器（只读预览）</title>
+<style>
+:root { --primary-color:#0288d1; --primary-text-color:#222; --secondary-text-color:#666;
+--primary-background-color:#f7f8fa; --secondary-background-color:#eef1f4;
+--card-background-color:#fff; --divider-color:#ddd; --success-color:#43a047;
+--warning-color:#b87900; --error-color:#c62828; --text-primary-color:#fff; }
+body { margin:0; background:var(--primary-background-color); font-family:Arial,sans-serif; }
+.notice { padding:9px 16px; background:#e8f3fa; color:#16445d; font-size:13px; }
+@media(prefers-color-scheme:dark) { :root { --primary-color:#81caff; --primary-text-color:#f1f3f5;
+--secondary-text-color:#adb5bd; --primary-background-color:#16191d; --secondary-background-color:#2b3035;
+--card-background-color:#20252a; --divider-color:#495057; --text-primary-color:#121212; } .notice {background:#203442;color:#d4eafa;} }
+</style>
+</head>
+<body>
+<div class="notice"><strong>只读预览</strong> · <span id="connection-status" role="status">正在连接…</span> · Adopt、保存、导入、删除等操作尚未实现</div>
+<tpac-panel></tpac-panel>
+<script src="/tpac-panel.js"></script>
+<script src="/tpac-adapter.js"></script>
+</body>
+</html>

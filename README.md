@@ -2,7 +2,7 @@
 
 Standalone Python TP-LINK Access Controller for OpenWrt, based on [janlay/tpac](https://github.com/janlay/tpac).
 
-> **Development status: v0.2.0-dev (not a stable release).** The standalone daemon and read-only web UI have been tested on Fedora. OpenWrt deployment and real AP control have **not** yet been verified.
+> **Development status: v0.2.0-dev (not a stable release).** The standalone daemon, validated local profile persistence API, and web UI have been tested on Fedora (including automated unit/HTTP tests). OpenWrt deployment and real AP control have **not** yet been verified.
 
 ## Goal
 
@@ -13,10 +13,12 @@ Run TPAC as an independent TP-LINK AP controller on OpenWrt, without Home Assist
 - Standalone Python entry point (`tpacd/__main__.py`) initializes the controller without Home Assistant.
 - The controller starts and binds CAPWAP UDP **5246** on Fedora.
 - Controller certificate initialization completes during startup.
-- Local read-only HTTP API at `127.0.0.1:8081/api/state` returns controller data.
+- Local HTTP API at `127.0.0.1:8081` serves `/api/state` and validated profile write endpoints (`/api/profiles/set`, `/api/profiles/duplicate`, `/api/profiles/delete`, `/api/profiles/export`, `/api/profiles/import`).
 - Original `tpac-panel.js` renders in a standalone browser page through `tpac-adapter.js`.
 - The UI displays real profiles from `ProfileStore`, including SSID, band, VLAN, hidden and enabled fields.
-- Front-end forms and buttons can be opened/interacted with; **write actions are not connected**.
+- Profile create/edit/duplicate/delete/import/export operations are connected to validated local atomic persistence (`0o600`), preserving existing passwords and `enabled` flags when omitted on edit.
+- Automated `unittest` suite (`standalone/tests/test_profiles.py`) verifies `ProfileStore` validation, persistence, restart behavior after deleting seeded profiles, import atomicity, and HTTP API security checks (cross-origin rejection, body size limit, invalid JSON).
+- AP control actions (adopt, forget, reboot, factory reset, country, firmware update) are **not** connected yet.
 
 ### Latest observed API state
 
@@ -35,8 +37,7 @@ These are observed local configuration values, not evidence of successful config
 - CAPWAP Discovery from a real TP-LINK AP
 - DTLS handshake, AP adoption, session maintenance and configuration delivery
 - AP client tracking and roaming in standalone mode
-- Profile create/edit/duplicate/delete/import/export persistence through the web UI
-- Firmware update and destructive AP actions through the web UI
+- AP control actions (adopt, forget, reboot, factory reset, assign profiles, set country) and firmware update through the web UI
 - OpenWrt 25.12 runtime dependencies, package build, `procd` service and LuCI integration
 - Authentication/authorization for remote web management
 
@@ -46,13 +47,15 @@ These are observed local configuration values, not evidence of successful config
 standalone/
 ├── tpacd/
 │   ├── __main__.py       # Standalone daemon entry point
-│   ├── api.py            # Local read-only HTTP API + static files
+│   ├── api.py            # Local HTTP API + static files
 │   ├── controller.py     # Upstream controller logic
 │   └── ...               # CAPWAP/DTLS and related modules
+├── tests/
+│   └── test_profiles.py  # ProfileStore and HTTP API unit/integration tests
 └── web/
     ├── index.html
     ├── tpac-panel.js     # Original panel, adapted via shim
-    └── tpac-adapter.js   # Read-only HA state compatibility layer
+    └── tpac-adapter.js   # HA state and profile service compatibility layer
 ```
 
 ## Run locally (Fedora development)
@@ -81,20 +84,27 @@ curl -sS http://127.0.0.1:8081/api/state | python3 -m json.tool
 
 Expected top-level fields: `devices`, `profiles`, `left_at`, `stats`, `health`.
 
-**Security:** The API currently has no authentication and may expose network configuration metadata. Keep `--api-host` at its default `127.0.0.1`; do not expose it to LAN/WAN or put it behind a public reverse proxy. Do not commit `standalone/data/`, certificates, private keys or Wi-Fi passwords.
+Run automated tests (no real AP or UDP 5246 socket required):
+
+```bash
+./standalone/.venv/bin/python -m unittest discover -s standalone/tests -v
+```
+
+**Security:** The API currently has no authentication and may expose network configuration metadata (and `/api/profiles/export` returns cleartext Wi-Fi passwords). Keep `--api-host` at its default `127.0.0.1`; do not expose it to LAN/WAN or put it behind a public reverse proxy. The API rejects cross-origin `POST` requests with an unexpected `Origin` header, but that does not replace authentication. Do not commit `standalone/data/`, certificates, private keys or Wi-Fi passwords.
 
 ## Next steps
 
-1. Implement validated local ProfileStore write operations and test persistence without connecting real APs.
-2. Integrate AP/client state and event updates into the standalone panel.
-3. Verify CAPWAP Discovery, DTLS and adoption with a test AP.
-4. Package Python dependencies and daemon lifecycle for OpenWrt 25.12, then implement LuCI.
+1. Integrate AP/client state and event updates into the standalone API and panel.
+2. Verify CAPWAP Discovery, DTLS and adoption with a test AP.
+3. Package Python dependencies and daemon lifecycle for OpenWrt 25.12, then implement LuCI.
 
 ## Development history
 
 - `3e2bb3e` Initial standalone TPAC controller
 - `3ec9524` Revise README for OpenWrt TPAC integration
 - `605972f` Standalone TPAC web UI with read-only API
+- `58484a1` Update README with standalone controller progress
+- Validated local `ProfileStore` write API, atomic persistence, web adapter integration, and automated tests
 
 ## License and attribution
 

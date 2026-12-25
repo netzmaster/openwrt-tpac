@@ -1,15 +1,61 @@
-/* Read-only adapter for the original HA tpac-panel.js. No HA runtime needed. */
+/* Standalone adapter for the original HA tpac-panel.js. No HA runtime needed. */
 (() => {
   "use strict";
   const panel = document.querySelector("tpac-panel");
   const status = document.getElementById("connection-status");
   if (!panel) throw new Error("tpac-panel element not found");
 
-  const disabled = async () => { throw new Error("只读预览：操作尚未接入 tpacd，未执行任何修改。"); };
+  const PROFILE_ROUTES = {
+    set_profile: "/api/profiles/set",
+    duplicate_profile: "/api/profiles/duplicate",
+    delete_profile: "/api/profiles/delete",
+    import_profiles: "/api/profiles/import",
+    export_profiles: "/api/profiles/export",
+  };
+
+  async function postJson(url, body) {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {}),
+    });
+    let payload = null;
+    try {
+      payload = await response.json();
+    } catch {
+      payload = null;
+    }
+    if (!response.ok) {
+      throw new Error(payload?.error || `HTTP ${response.status}`);
+    }
+    return payload;
+  }
+
+  async function callService(domain, service, data) {
+    if (domain === "tpac" && PROFILE_ROUTES[service]) {
+      const result = await postJson(PROFILE_ROUTES[service], data);
+      if (service !== "export_profiles") await refresh();
+      return result;
+    }
+    throw new Error(`操作 ${domain}.${service} 尚未接入 tpacd，未执行任何修改。`);
+  }
+
+  async function callWS(message) {
+    if (
+      message?.type === "call_service" &&
+      message.domain === "tpac" &&
+      message.service === "export_profiles"
+    ) {
+      const response = await postJson(PROFILE_ROUTES.export_profiles, message.service_data || {});
+      return { response };
+    }
+    throw new Error(`WS 调用 ${message?.type || "unknown"} 尚未接入 tpacd，未执行任何修改。`);
+  }
+
   const hass = {
     states: {},
-    callService: disabled,
-    callWS: disabled,
+    callService,
+    callWS,
     navigate: () => {},
     connection: { subscribeEvents: async () => () => {} },
   };
@@ -59,7 +105,7 @@
         const editing = panel._ui && (panel._ui.newProfileOpen || panel._ui.editing || panel._ui.duplicating);
         if (!editing) panel.hass = hass;
       }
-      status.textContent = "已连接 tpacd（只读）";
+      status.textContent = "已连接 tpacd（Profile 可写）";
     } catch (err) {
       status.textContent = `连接失败：${err.message}`;
     } finally { busy = false; }

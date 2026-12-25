@@ -482,6 +482,8 @@ class Controller:
         return {"format": self.PROFILE_FILE_FORMAT, "version": self.PROFILE_FILE_VERSION, "profiles": profiles}
 
     def import_profiles(self, data: dict) -> dict:
+        if not isinstance(data, dict):
+            raise ValueError("profile file must be a JSON object")
         if data.get("format") != self.PROFILE_FILE_FORMAT or data.get("version") != self.PROFILE_FILE_VERSION:
             raise ValueError("not a TPAC profile file of a supported version")
         profiles = data.get("profiles")
@@ -489,8 +491,9 @@ class Controller:
             raise ValueError("profiles must be an object keyed by profile name")
         incoming: dict[str, dict[str, wp.WifiNetwork]] = {}
         for name, wlans in profiles.items():
-            if not name or not isinstance(wlans, dict):
+            if not isinstance(wlans, dict):
                 raise ValueError("every profile needs a name and an object of networks keyed by SSID")
+            wp.validate_profile_name(name)
             free = self._slot_order(name)
             networks: dict[str, wp.WifiNetwork] = {}
             for ssid, fields in wlans.items():
@@ -512,6 +515,10 @@ class Controller:
                         networks[slot] = wp.network_from_json({**settings, "ssid": str(ssid)})
                     except TypeError as error:
                         raise ValueError(f"profile {name!r} network {ssid!r}: {error}") from error
+            if not networks:
+                raise ValueError(f"profile {name!r} needs at least one network")
+            if name == wp.DEFAULT_PROFILE and not set(networks) <= set(wp.DEFAULT_SLOTS):
+                raise ValueError("the default profile has only its three built-in networks")
             incoming[name] = networks
         written = []
         for name, networks in incoming.items():

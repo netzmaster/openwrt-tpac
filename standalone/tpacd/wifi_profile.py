@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import json
+import os
 import struct
-from dataclasses import dataclass, field
+import tempfile
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from threading import Lock
 
@@ -66,6 +68,13 @@ SLOT_BY_NAME = {slot.name: slot for slot in SLOTS}
 SLOT_BY_KEY = {slot.query_key: slot for slot in SLOTS}
 
 
+MAX_PROFILE_NAME_LEN = 64
+MAX_SSID_BYTES = 32
+MAX_PASSWORD_BYTES = 63
+MIN_VLAN = 0
+MAX_VLAN = 4094
+
+
 @dataclass
 class WifiNetwork:
     ssid: str
@@ -78,8 +87,53 @@ class WifiNetwork:
     enabled: bool = True
 
 
+def validate_profile_name(name: object) -> str:
+    if not isinstance(name, str) or not name:
+        raise ValueError("profile name is required")
+    if name != name.strip():
+        raise ValueError("profile name must not start or end with whitespace")
+    if len(name) > MAX_PROFILE_NAME_LEN:
+        raise ValueError(f"profile name must be {MAX_PROFILE_NAME_LEN} characters or fewer")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
+        raise ValueError("profile name must not contain control characters")
+    return name
+
+
+def validate_network(network: WifiNetwork, *, require_password: bool = False) -> WifiNetwork:
+    if not isinstance(network.ssid, str) or not network.ssid.strip():
+        raise ValueError("SSID is required")
+    if len(network.ssid.encode("utf-8")) > MAX_SSID_BYTES:
+        raise ValueError(f"SSID must be {MAX_SSID_BYTES} bytes or fewer")
+    if not isinstance(network.password, str):
+        raise ValueError("password must be a string")
+    if len(network.password.encode("utf-8")) > MAX_PASSWORD_BYTES:
+        raise ValueError(f"password must be {MAX_PASSWORD_BYTES} bytes or fewer")
+    if require_password and not network.password:
+        raise ValueError("password is required")
+    if isinstance(network.vlan, bool) or not isinstance(network.vlan, int) or not (MIN_VLAN <= network.vlan <= MAX_VLAN):
+        raise ValueError(f"VLAN must be an integer between {MIN_VLAN} and {MAX_VLAN}")
+    if network.security not in SECURITY_SUITE:
+        raise ValueError(f"unsupported security type: {network.security!r}")
+    if network.auth not in AUTH_CODES:
+        raise ValueError(f"unsupported auth mode: {network.auth!r}")
+    if network.cipher not in CIPHER_CODES:
+        raise ValueError(f"unsupported cipher: {network.cipher!r}")
+    if not isinstance(network.hidden, bool):
+        raise ValueError("hidden must be a boolean")
+    if not isinstance(network.enabled, bool):
+        raise ValueError("enabled must be a boolean")
+    return network
+
+
 def network_from_json(fields: dict) -> WifiNetwork:
-    return WifiNetwork(**{k: v for k, v in fields.items() if k in WifiNetwork.__dataclass_fields__})
+    if not isinstance(fields, dict):
+        raise ValueError("network definition must be an object")
+    filtered = {k: v for k, v in fields.items() if k in WifiNetwork.__dataclass_fields__}
+    try:
+        network = WifiNetwork(**filtered)
+    except TypeError as error:
+        raise ValueError(f"invalid network definition: {error}") from error
+    return validate_network(network)
 
 
 def _tlv(element_type: int, value: bytes) -> bytes:
@@ -217,21 +271,22 @@ class ProfileStore:
         self._path = path
         self._lock = Lock()
         self._profiles: dict[str, dict[str, WifiNetwork]] = {}
-        self._load()
-        self._ensure_builtin()
+        loaded = self._load()
+        self._ensure_builtin(seed_optional=not loaded)
 
-    def _load(self) -> None:
+    def _load(self) -> bool:
         try:
             raw = json.loads(self._path.read_text())
         except (OSError, ValueError):
-            return
+            return False
         profiles_raw = raw["profiles"] if "profiles" in raw else raw
         for name, slots in profiles_raw.items():
             self._profiles[name] = {
                 slot_name: network_from_json(fields) for slot_name, fields in slots.items()
             }
+        return True
 
-    def _ensure_builtin(self) -> None:
+    def _ensure_builtin(self, *, seed_optional: bool = True) -> None:
         seeds = seed_networks()
         existing = self._profiles.get(DEFAULT_PROFILE, {})
         default: dict[str, WifiNetwork] = {}
@@ -242,9 +297,10 @@ class ProfileStore:
             network.vlan = vlan
             default[slot] = network
         self._profiles[DEFAULT_PROFILE] = default
-        for name, slot in SEEDED_PROFILES.items():
-            if name not in self._profiles and slot in seeds:
-                self._profiles[name] = {slot: seeds[slot]}
+        if seed_optional:
+            for name, slot in SEEDED_PROFILES.items():
+                if name not in self._profiles and slot in seeds:
+                    self._profiles[name] = {slot: seeds[slot]}
         self._save()
 
     def _save(self) -> None:
@@ -254,9 +310,20 @@ class ProfileStore:
                 for name, slots in self._profiles.items()
             },
         }
+        payload = json.dumps(raw, indent=2, ensure_ascii=False)
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._path.write_text(json.dumps(raw, indent=2, ensure_ascii=False))
-        self._path.chmod(0o600)
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{self._path.name}.", dir=self._path.parent)
+        tmp_path = Path(tmp_name)
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_path, self._path)
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
 
     def list(self) -> list[dict]:
         with self._lock:
@@ -283,48 +350,61 @@ class ProfileStore:
 
     def all(self) -> dict[str, dict[str, WifiNetwork]]:
         with self._lock:
-            return {name: dict(slots) for name, slots in sorted(self._profiles.items())}
+            return {
+                name: {slot: replace(network) for slot, network in slots.items()}
+                for name, slots in sorted(self._profiles.items())
+            }
 
     def get(self, name: str) -> dict[str, WifiNetwork] | None:
         with self._lock:
-            return self._profiles.get(name)
+            slots = self._profiles.get(name)
+            if slots is None:
+                return None
+            return {slot: replace(network) for slot, network in slots.items()}
 
     def save(self, name: str, networks: dict[str, WifiNetwork]) -> None:
+        validate_profile_name(name)
         if name == DEFAULT_PROFILE:
             raise ValueError("the default profile is edited, not replaced")
-        if not name or not all(slot in SLOT_BY_NAME for slot in networks):
+        if not networks or not all(slot in SLOT_BY_NAME for slot in networks):
             raise ValueError("invalid profile name or slot")
+        validated = {slot: validate_network(replace(network)) for slot, network in networks.items()}
         with self._lock:
-            self._profiles[name] = dict(networks)
+            self._profiles[name] = validated
             self._save()
 
     def merge(self, name: str, networks: dict[str, WifiNetwork]) -> None:
-        if not name or not all(slot in SLOT_BY_NAME for slot in networks):
+        validate_profile_name(name)
+        if not networks or not all(slot in SLOT_BY_NAME for slot in networks):
             raise ValueError("invalid profile name or slot")
         with self._lock:
             existing = self._profiles.get(name, {})
-            merged = dict(networks)
+            merged = {slot: replace(network) for slot, network in networks.items()}
             if name == DEFAULT_PROFILE:
                 if not set(merged) <= set(DEFAULT_SLOTS):
                     raise ValueError("the default profile has only its three built-in networks")
-                merged = {**existing, **merged}
+                merged = {**{slot: replace(n) for slot, n in existing.items()}, **merged}
                 for slot, network in merged.items():
                     network.vlan = DEFAULT_SLOTS[slot]
                     network.security = "psk"
             for slot, network in merged.items():
                 if not network.password and slot in existing:
                     network.password = existing[slot].password
+                validate_network(network)
             self._profiles[name] = merged
             self._save()
 
     def duplicate(self, name: str, new_name: str) -> bool:
-        if not new_name or new_name == DEFAULT_PROFILE:
+        validate_profile_name(new_name)
+        if new_name == DEFAULT_PROFILE:
             raise ValueError("new_name is required and cannot be the default profile")
         with self._lock:
             networks = self._profiles.get(name)
             if networks is None:
                 return False
-            self._profiles[new_name] = dict(networks)
+            if new_name in self._profiles:
+                raise FileExistsError(f"profile {new_name!r} already exists")
+            self._profiles[new_name] = {slot: replace(network) for slot, network in networks.items()}
             self._save()
             return True
 

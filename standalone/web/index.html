@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>TPAC 独立控制器（只读预览）</title>
+<title>TPAC 独立控制器</title>
 <style>
 :root { --primary-color:#0288d1; --primary-text-color:#222; --secondary-text-color:#666;
 --primary-background-color:#f7f8fa; --secondary-background-color:#eef1f4;
@@ -16,7 +16,7 @@ body { margin:0; background:var(--primary-background-color); font-family:Arial,s
 </style>
 </head>
 <body>
-<div class="notice"><strong>只读预览</strong> · <span id="connection-status" role="status">正在连接…</span> · Adopt、保存、导入、删除等操作尚未实现</div>
+<div class="notice"><strong>本地开发模式</strong> · <span id="connection-status" role="status">正在连接…</span> · Profile 读写已接入本地持久化；AP 控制操作（Adopt、重启、重置、固件升级等）尚未接入</div>
 <tpac-panel></tpac-panel>
 <script src="/tpac-panel.js"></script>
 <script src="/tpac-adapter.js"></script>
